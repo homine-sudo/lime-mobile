@@ -3112,7 +3112,7 @@ const LS_KEY = 'loanerCarMgmt_v1';
 //   PC版はDropbox同期で配布されるが開いたままのブラウザは旧コードを保持するため、
 //   版数を見て古ければ Ctrl+F5 する運用。LIMEOne.html を編集したら必ず上げること
 //   (同日複数回は a→b→c。モバイル §4.7 と同じ運用)。
-const APP_VERSION = '2026-11-25a';
+const APP_VERSION = '2026-12-05a';
 // ===== 生涯ROI 用 埋め込みデータ (正本=index_admin_mobile.html・車両管理.html にも複製あり・年1回3ファイル同時更新) =====
 // ===== 生涯ROI 用 車両別 過去実績売上 / 累計整備費 / 売却車 (2026-06-10 訂正版) =====
 // 2024-2025の車両別売上 (損保代車管理簿4冊の請求額ベース・受付NoでシステムCaseと突合済・特定率ほぼ100%・売却/金城記録ありは合算しない)。2026-06-10 Excel再集計。年1回更新。keyは _vplate。
@@ -20221,19 +20221,83 @@ function freeeApiRow(t){
   };
 }
 
+// ★2026-12-01 freee二重登録防止
+//   送る前に freee の既存の収入取引を読み、同じ受付Noの売上が既にあれば送らない。
+//   発生源: ①freee請求書/まとめ入金で別に作った取引
+//           ②freee登録済フラグが外れて再送 (解除ボタン・同期のずれ・受付No振替)
+//   一致: 管理番号(ref)が受付Noと完全一致 → または 管理番号/備考の中に受付Noが単独で書かれている
+//         (枝番違い 0325 と 0325-1、NOC は別物として扱う)
+function _freeeFindExistingDeal(t, deals){
+  const no = t.isNoc ? ((t.c.caseNo || '') + '-NOC') : (t.c.caseNo || '');
+  if(!no || !Array.isArray(deals)) return null;
+  for(const d of deals){ if(d && String(d.ref || '') === no) return { deal: d, by: 'ref' }; }
+  if(t.isNoc) return null;
+  const re = new RegExp('(^|[^0-9A-Za-z-])' + no.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&') + '(?![0-9]|-[0-9]|-NOC)');
+  for(const d of deals){
+    if(!d) continue;
+    if(/-NOC$/.test(String(d.ref || ''))) continue;   // NOC(休業補償)の取引は売上とは別物
+    const txt = [String(d.ref || '')].concat((d.details || []).map(x => String((x && x.description) || ''))).join('\n');
+    if(re.test(txt)) return { deal: d, by: 'memo' };
+  }
+  return null;
+}
+// freee の収入取引を since(発生日) 以降すべて読む (GAS ?action=deals・読み取り専用)。失敗したら null
+async function _freeeFetchIncomeDealsSince(since){
+  const all = [];
+  for(let off = 0; off < 20000; off += 100){
+    const p = { action: 'deals', type: 'income', limit: 100, offset: off };
+    if(since) p.start_issue_date = since;
+    const res = await _chkJsonp(p);
+    if(!res || !Array.isArray(res.deals)) return null;
+    all.push(...res.deals);
+    if(res.deals.length < 100) break;
+  }
+  return all;
+}
+// 照合範囲: 対象案件のうち最も古い 利用開始日(なければ受付日/利用終了日) の 60日前から
+function _freeeDupSince(targets){
+  let min = '';
+  targets.forEach(t => {
+    const d = String(t.c.useStart || t.c.receivedAt || t.c.useEnd || '').slice(0,10);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(d) && (!min || d < min)) min = d;
+  });
+  return min ? addDays(min, -60) : '';
+}
+
 // 売上をGAS経由でfreeeに直接API登録（既存CSVは温存・別ボタン）
 async function freeePostDealsToApi(opts){
   opts = opts || {};
   const url = ((DATA.settings && DATA.settings.freeeApiUrl) || '').trim();
   if(!url){ if(!opts.silent) toast('freee API URLが未設定です（設定 → freee連携 で登録）','error'); return; }
-  const { targets, skipped } = freeeExportTargets();
-  if(!targets.length){ if(!opts.silent) toast('登録対象の未エクスポート案件はありません ✅'); return; }
+  const { targets: _allTargets, skipped } = freeeExportTargets();
+  if(!_allTargets.length){ if(!opts.silent) toast('登録対象の未エクスポート案件はありません ✅'); return; }
+  // ★2026-12-01 二重登録防止: freee の既存取引と照合。読めなければ送らない (翌日の自動実行で再挑戦)
+  if(!opts.silent) toast('🔎 freeeの既存取引と照合中...');
+  const _existing = await _freeeFetchIncomeDealsSince(_freeeDupSince(_allTargets));
+  if(!_existing){
+    console.warn('[freee売上登録] 既存取引を読めなかったため送信を中止 (二重登録防止)');
+    // 自動実行でも黙って止めない (止まったことに気付けるように常に表示)
+    toast('freeeの既存取引を確認できなかったため、売上の送信を中止しました（二重登録防止）。少し待ってから「freeeにAPI登録」を押してください','error');
+    return;
+  }
+  const dups = [], targets = [];
+  _allTargets.forEach(t => { const hit = _freeeFindExistingDeal(t, _existing); if(hit) dups.push({ t, hit }); else targets.push(t); });
+  if(dups.length) console.warn('[freee売上登録] freeeに既にあるため送らない:', dups.map(x => `${x.t.c.caseNo}${x.t.isNoc?'(NOC)':''} → 取引${x.hit.deal.id} (${x.hit.by==='ref'?'管理番号':'備考'}一致)`));
+  const dupNote = dups.length
+    ? `\n\n🛑 送らない: freeeに同じ受付Noの取引が既にある ${dups.length}件\n` + dups.slice(0,8).map(x => `   ${x.t.c.caseNo}${x.t.isNoc?'(NOC)':''} → freee ${x.hit.deal.issue_date||''} ¥${Number(x.hit.deal.amount||0).toLocaleString()} ${x.hit.deal.ref||''}`).join('\n') + (dups.length > 8 ? `\n   ほか${dups.length-8}件` : '') + `\n   → 「freee登録済」の印だけ付けます。`
+    : '';
+  if(!targets.length){
+    if(!opts.auto && !confirm(`📤 送る売上はありません。${dupNote}\n\nよろしいですか?`)) return;
+    _freeeMarkDups(dups);
+    if(!opts.silent || dups.length) toast(`🛑 ${dups.length}件はfreeeに既にあるため送らず、「freee登録済」にしました`, true);
+    return;
+  }
   const totalAmount = targets.reduce((s,t)=>s+t.amount, 0);
   // 除外(店頭決済ガード)の件数も確認文に出す。黙って落とすと計上漏れと区別がつかない
   const skipNote = (skipped && skipped.length)
     ? `\n\n🏪 除外: 一般貸渡の店頭決済/決済方法未入力 ${skipped.length}件 (${yen(skipped.reduce((s,x)=>s+x.amount,0))})\n   → Airレジ経由でfreeeに計上済みのため送りません。`
     : '';
-  if(!opts.auto && !confirm(`📤 freeeへ売上を直接登録します (API)。\n\n件数: ${targets.length}件\n合計(税込): ${yen(totalAmount)}${skipNote}\n\nGAS経由でfreeeに取引を作成し、各案件を「freee登録済」にします。\n\n※送信後はfreee側で着信をご確認ください (GASの仕様上、画面では成否を読めません)。`)) return;
+  if(!opts.auto && !confirm(`📤 freeeへ売上を直接登録します (API)。\n\n件数: ${targets.length}件\n合計(税込): ${yen(totalAmount)}${skipNote}${dupNote}\n\nGAS経由でfreeeに取引を作成し、各案件を「freee登録済」にします。\n\n※送信後はfreee側で着信をご確認ください (GASの仕様上、画面では成否を読めません)。`)) return;
 
   const rows = targets.map(freeeApiRow);
   try {
@@ -20270,10 +20334,41 @@ async function freeePostDealsToApi(opts){
     marked++;
   });
   _freeeLogAuto('sales', marked);
+  _freeeMarkDups(dups, true);
   save();
   const d = document.getElementById('freee-export-dialog');
   if(d) d.remove();
-  if(!opts.silent || marked) toast(`📤 ${marked}件をfreeeにAPI登録しました（freee側で取引の着信をご確認ください）`, true);
+  if(!opts.silent || marked) toast(`📤 ${marked}件をfreeeにAPI登録しました（freee側で取引の着信をご確認ください）` + (dups.length ? ` / ${dups.length}件はfreeeに既にあるため送りませんでした` : ''), true);
+}
+
+// ★2026-12-01 freeeに既にある案件は送らずに「freee登録済」の印だけ付ける。
+//   金額: 管理番号一致なら freee の金額 (差があれば③金額修正カードに出る) / 備考一致(請求書・まとめ入金)なら案件の金額
+function _freeeMarkDups(dups, noSave){
+  if(!dups || !dups.length) return 0;
+  const today = todayISO(), now = Date.now();
+  let n = 0;
+  dups.forEach(({ t, hit }) => {
+    const c = findCaseById(t.c.id); if(!c) return;
+    const amt = (hit.by === 'ref' && Number(hit.deal.amount)) ? Number(hit.deal.amount) : t.amount;
+    if(t.isNoc){
+      if(!c.nocCharge) c.nocCharge = {};
+      c.nocCharge.freeeExportedAt = today;
+      c.nocCharge.freeeExportedAmount = amt;
+      c.nocCharge.freeeExistingDealId = hit.deal.id;
+    } else {
+      c.freeeExportedAt = today;
+      c.freeeExportedAmount = amt;
+      c.freeeExistingDealId = hit.deal.id;
+      c.freeeExistingDealBy = hit.by;
+      _advanceOnFreeeExport(c);
+    }
+    c.updatedAt = now;
+    c.updatedBy = _whoPC() + '(freee既存取引あり・送信せず)';
+    n++;
+  });
+  if(n) _freeeLogAuto('dupSkipped', n);
+  if(n && !noSave) save();
+  return n;
 }
 
 // ============================================================

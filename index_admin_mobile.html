@@ -222,6 +222,15 @@
   .card.hero .hero-flash .up{color:var(--kami-blue)}
   .card.hero .hero-flash .dn{color:var(--kami-danger)}
   .hero-flash .fl-note{display:block;font-size:8.5px;opacity:.85;margin-top:2px}
+  .hero-flash .fl-hist{margin-top:6px;text-align:left}
+  .hero-flash .fl-hist summary{cursor:pointer;text-align:center;font-size:10px;text-decoration:underline;list-style:none}
+  .hero-flash .fl-hist summary::-webkit-details-marker{display:none}
+  .hero-flash .fl-hist table{width:100%;max-width:340px;margin:6px auto 2px;border-collapse:collapse;font-size:10.5px}
+  .hero-flash .fl-hist th{font-weight:500;font-size:9px;opacity:.8;padding:2px 4px;text-align:right}
+  .hero-flash .fl-hist th:first-child,.hero-flash .fl-hist td:first-child{text-align:left}
+  .hero-flash .fl-hist td{padding:2px 4px;text-align:right;border-top:1px solid rgba(127,127,127,.18)}
+  .hero-flash .fl-hist td b{font-size:11px}
+  .hero-flash .fl-hist tr.cur td{background:rgba(127,127,127,.12)}
   /* 経営シミュレーター (第2波B・2026-07-15) */
   .sim-note-top{font-size:11px;color:var(--ink3);line-height:1.55;margin:2px 0 12px}
   .sim-outs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
@@ -1634,7 +1643,7 @@
    - PIN gate + Dropbox PKCE auth
    - Reads BOTH rental & DETALIA data.json
    =========================================================== */
-const APP_VERSION = '2026-11-10d';
+const APP_VERSION = '2026-12-05a';
 
 // Dropbox App key (PKCE = public)
 const DBX_APP_KEY = 'fly154tcdbz09x9';
@@ -2095,8 +2104,13 @@ function thisMonthSummary(off){
 //   前年同月も同じ発生ベース・同経過日(MTD)で再計算 = 公平な実態YoY。値引きは返却時確定のため含めない(概算・レンタカーのみ)。
 //   実効終了日: useEnd > 出払い中(配車済/利用中/回収連絡/手配書FAX済 かつ 未回収)なら今日まで継続 > +30日仮 (2026-07-14 稼働率修正と同思想)。
 //   未配車の計画案件(受付/確認中/配車予定 で useEnd 無し)は車が出ていないので発生させない。
-function flashMonth(){
-  const now=new Date(), N=now.getDate(), today=todayISO();
+// ★2026-12-05 off (0以下=今月から何ヶ月前) 対応: 過去月は月が終わっているので「1日〜月末」の月間どうしで前年と比べる。
+//   引数なしは従来と同じ (今月・同経過日)。
+function flashMonth(off){
+  off=Math.min(0,Math.round(Number(off)||0));
+  const _real=new Date(), today=todayISO();
+  const now=off?new Date(_real.getFullYear(),_real.getMonth()+off,1):_real;
+  const N=off?new Date(now.getFullYear(),now.getMonth()+1,0).getDate():_real.getDate();
   const tm=now.getFullYear()+'-'+pad2(now.getMonth()+1);
   const py=new Date(now.getFullYear()-1, now.getMonth(), 1);
   const yym=py.getFullYear()+'-'+pad2(py.getMonth()+1);
@@ -2117,10 +2131,19 @@ function flashMonth(){
     });
     return {sum,n,outN};
   };
-  const cur=accr(tm+'-01', today);
-  const prev=accr(yym+'-01', yym+'-'+pad2(Math.min(N,pyLast)));
+  const cur=accr(tm+'-01', off?(tm+'-'+pad2(N)):today);
+  const prev=accr(yym+'-01', yym+'-'+pad2(off?pyLast:Math.min(N,pyLast)));
   const yoy=prev.sum>0?Math.round((cur.sum-prev.sum)/prev.sum*100):null;
-  return {cur:cur.sum, curN:cur.n, curOut:cur.outN, prev:prev.sum, prevN:prev.n, yoy};
+  return {tm, cur:cur.sum, curN:cur.n, curOut:cur.outN, prev:prev.sum, prevN:prev.n, yoy};
+}
+// ★2026-12-05 実態速報の月別推移 (直近 n か月・新しい順): 確定(返却日計上) と 実態(発生ベース) と 前年同月の実態
+function flashHistory(n){
+  const rows=[];
+  for(let o=0;o>-(n||12);o--){
+    const f=flashMonth(o), s=thisMonthSummary(o);
+    rows.push({off:o, tm:f.tm, fixed:s.rental, cur:f.cur, prev:f.prev, yoy:f.yoy, out:f.curOut});
+  }
+  return rows;
 }
 
 // ===== 現況 — 全社の「今 動いている」案件ボリューム (2026-06-07) =====
@@ -3031,13 +3054,17 @@ function renderNow(){
   try{
     const fEl=$('now-flash');
     if(fEl){
-      const f=flashMonth();
-      if(!off&&(f.cur>0||f.prev>0)){   // 実態速報は今月専用の計算 → 過去月では出さない
+      const f=flashMonth(off);   // ★2026-12-05 過去月も表示 (過去月は月間どうしの比較)
+      if(f.cur>0||f.prev>0){
         const man=n=>Math.round((n||0)/10000).toLocaleString();
-        const p=f.yoy, cls=(p==null||p===0)?'':(p>0?'up':'dn');
+        const pc=p=>(p==null?'—':(p>0?'+':'')+p+'%'), cl=p=>(p==null||p===0)?'':(p>0?'up':'dn');
+        const p=f.yoy;
+        const hist=flashHistory(13).map(r=>'<tr'+(r.off===off?' class="cur"':'')+'><td>'+Number(r.tm.slice(0,4))%100+'/'+Number(r.tm.slice(5,7))+'</td><td class="num">'+man(r.fixed)+'</td><td class="num"><b>'+man(r.cur)+'</b></td><td class="num">'+man(r.prev)+'</td><td class="num '+cl(r.yoy)+'">'+pc(r.yoy)+'</td></tr>').join('');
         fEl.style.display='';
-        fEl.innerHTML='実態速報 <b class="num">'+man(f.cur)+'万</b> ・ 前年同月 <span class="'+cls+'">'+(p==null?'—':(p>0?'+':'')+p+'%')+'</span>'+
-          '<span class="fl-note">発生ベース＝今月の稼働×日額（レンタ・貸出中'+f.curOut+'台含む・値引き前概算・前年も同経過日）</span>';
+        fEl.innerHTML=(off?'実態（発生ベース） ':'実態速報 ')+'<b class="num">'+man(f.cur)+'万</b> ・ 前年同月 <span class="'+cl(p)+'">'+pc(p)+'</span>'+
+          '<span class="fl-note">'+(off?'発生ベース＝その月の稼働×日額（レンタ・値引き前概算・前年も月間）':'発生ベース＝今月の稼働×日額（レンタ・貸出中'+f.curOut+'台含む・値引き前概算・前年も同経過日）')+'</span>'+
+          '<details class="fl-hist"><summary>月別の推移を見る</summary><table><thead><tr><th>月</th><th>確定</th><th>実態</th><th>前年実態</th><th>前年比</th></tr></thead><tbody>'+hist+'</tbody></table>'+
+          '<div class="fl-note">単位 万円・税抜。確定＝返却日で計上した売上（値引き後）。実態＝その月に車が出ていた日数×日額。今月は同経過日まで。</div></details>';
       } else fEl.style.display='none';
     }
   }catch(e){ console.warn('flash',e); }
