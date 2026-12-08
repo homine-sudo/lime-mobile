@@ -3112,7 +3112,7 @@ const LS_KEY = 'loanerCarMgmt_v1';
 //   PC版はDropbox同期で配布されるが開いたままのブラウザは旧コードを保持するため、
 //   版数を見て古ければ Ctrl+F5 する運用。LIMEOne.html を編集したら必ず上げること
 //   (同日複数回は a→b→c。モバイル §4.7 と同じ運用)。
-const APP_VERSION = '2026-12-05a';
+const APP_VERSION = '2026-12-08a';
 // ===== 生涯ROI 用 埋め込みデータ (正本=index_admin_mobile.html・車両管理.html にも複製あり・年1回3ファイル同時更新) =====
 // ===== 生涯ROI 用 車両別 過去実績売上 / 累計整備費 / 売却車 (2026-06-10 訂正版) =====
 // 2024-2025の車両別売上 (損保代車管理簿4冊の請求額ベース・受付NoでシステムCaseと突合済・特定率ほぼ100%・売却/金城記録ありは合算しない)。2026-06-10 Excel再集計。年1回更新。keyは _vplate。
@@ -6947,6 +6947,33 @@ function biCalcUtilization(from, to){
   return { overall, periodDays, perVeh };
 }
 
+// 🚗 実態売上 (2026-12-08): 期間内に車が出ていた日数 × 日額(unitPrice・税込) の合計。値引き前の概算で、請求額ではない。
+//   管理者アプリ「実態速報」(flashMonth) と同じ数え方 (あちらは税抜表示)。返却月にまとめて計上する「売上(返却ベース)」とは別指標。
+//   出払い中で終了日なし=今日まで / 終了日なしで出ていない=開始+30日 / 受付・確認中・配車予定で終了日なし=まだ出ていないので除外。
+//   to は今日で打ち切る (返却予定日が先の案件で未来の日数を数えない)。月末超えの日付 (例 11-31) は月末に丸める。
+function biAccrualSales(from, to){
+  const clamp = iso => { const y = Number(iso.slice(0,4)), m = Number(iso.slice(5,7)), d = Number(iso.slice(8,10)); return `${y}-${pad2(m)}-${pad2(Math.min(d, new Date(y, m, 0).getDate()))}`; };
+  const today = todayISO();
+  from = clamp(from); to = clamp(to); if(to > today) to = today;
+  if(from > to) return 0;
+  const realCaseNos = _biRealCaseNos();
+  const OUT = ['配車済','利用中','回収連絡','手配書FAX済'];
+  let sum = 0;
+  (DATA.cases||[]).forEach(c => {
+    if(!c || c.status === 'キャンセル' || !c.useStart) return;
+    if(c.isHistorical && realCaseNos.has(c.caseNo)) return;
+    const unit = Number(String(c.unitPrice == null ? '' : c.unitPrice).replace(/[^0-9.]/g,'')) || 0;
+    if(unit <= 0) return;
+    const s = String(c.useStart).slice(0,10);
+    const isOut = OUT.includes(c.status) && !c.recoveryCompleted;
+    if(!c.useEnd && !isOut && ['受付','確認中','配車予定'].includes(c.status)) return;
+    const e = (c.useEnd && String(c.useEnd).slice(0,10)) || (isOut ? today : addDays(s, 30));
+    const s2 = s > from ? s : from, e2 = e < to ? e : to;
+    if(s2 > e2) return;
+    sum += daysBetween(s2, e2) * unit;
+  });
+  return sum;
+}
 // 🎯 今、順調？ (2026-06-29g 再設計トップ): 今月/今年度を 去年・一昨年 と前年比で。ひと目判定+2カード。
 //   今月=暦月(当月は本日まで)。今年度=4/1〜本日の同期比(前年は1年前の同日まで)。件数=受付日/売上=利用終了日(一般は請求済以降)。
 function renderBiSummary(){
@@ -6993,6 +7020,10 @@ function renderBiSummary(){
   const mD = y => statsRange(`${y}-${sMM}-01`, `${y}-${sMM}-31`).avgDays;
   const mDTo = y => statsRange(`${y}-${sMM}-01`, `${y}-${sMM}-${sTo}`).avgDays;
   const curMD = mD(sY), pMD = mDTo(sY-1), p2MD = mDTo(sY-2);
+  const mA = y => biAccrualSales(`${y}-${sMM}-01`, `${y}-${sMM}-31`);
+  const mATo = y => biAccrualSales(`${y}-${sMM}-01`, `${y}-${sMM}-${sTo}`);
+  const curMA = mA(sY), pMA = mATo(sY-1), p2MA = mATo(sY-2);
+  const curFA = biAccrualSales(`${curFy}-04-01`, today), pFA = biAccrualSales(`${curFy-1}-04-01`, `${Y-1}-${mm}-${dd}`), p2FA = biAccrualSales(`${curFy-2}-04-01`, `${Y-2}-${mm}-${dd}`);
   const curFC = cntRange(`${curFy}-04-01`, today), pFC = cntRange(`${curFy-1}-04-01`, `${Y-1}-${mm}-${dd}`), p2FC = cntRange(`${curFy-2}-04-01`, `${Y-2}-${mm}-${dd}`);
   const curFS = salesRange(`${curFy}-04-01`, today), pFS = salesRange(`${curFy-1}-04-01`, `${Y-1}-${mm}-${dd}`), p2FS = salesRange(`${curFy-2}-04-01`, `${Y-2}-${mm}-${dd}`);
   const curFD = statsRange(`${curFy}-04-01`, today).avgDays, pFD = statsRange(`${curFy-1}-04-01`, `${Y-1}-${mm}-${dd}`).avgDays, p2FD = statsRange(`${curFy-2}-04-01`, `${Y-2}-${mm}-${dd}`).avgDays;
@@ -7029,9 +7060,10 @@ function renderBiSummary(){
   const mTitle = `<span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${navBtn(-1, '◁', false)}<span>${isCurMonth ? `今月（${sY}年${sMon}月・1〜${Number(dd)}日の同日比較）` : `${sY}年${sMon}月（月間・前年同月比較）`}</span>${navBtn(1, '▷', isCurMonth)}${isCurMonth ? '' : `<button type="button" onclick="biSumShift(0)" style="border:none;background:none;color:#2E7D32;font-size:12px;cursor:pointer;text-decoration:underline">今月に戻る</button>`}</span>`;
   host.innerHTML = verdict
     + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">`
-    + card(mTitle, metric('受付件数', curMC, pMC, p2MC, mPeer, 'count') + metric('売上（発生ベース・税込）', curMS, pMS, p2MS, mPeer, 'yen') + metric('平均貸出日数（返却ベース）', curMD, pMD, p2MD, mPeer, 'days'))
-    + card(`今年度（4月〜${monthNum}月・同期比）`, metric('受付件数', curFC, pFC, p2FC, '去年同期', 'count') + metric('売上（発生ベース・税込）', curFS, pFS, p2FS, '去年同期', 'yen') + metric('平均貸出日数（返却ベース）', curFD, pFD, p2FD, '去年同期', 'days'))
-    + `</div>`;
+    + card(mTitle, metric('受付件数', curMC, pMC, p2MC, mPeer, 'count') + metric('売上（返却ベース・税込）', curMS, pMS, p2MS, mPeer, 'yen') + metric('🚗 実態（車が出ていた日数×日額・税込）', curMA, pMA, p2MA, mPeer, 'yen') + metric('平均貸出日数（返却ベース）', curMD, pMD, p2MD, mPeer, 'days'))
+    + card(`今年度（4月〜${monthNum}月・同期比）`, metric('受付件数', curFC, pFC, p2FC, '去年同期', 'count') + metric('売上（返却ベース・税込）', curFS, pFS, p2FS, '去年同期', 'yen') + metric('🚗 実態（車が出ていた日数×日額・税込）', curFA, pFA, p2FA, '去年同期', 'yen') + metric('平均貸出日数（返却ベース）', curFD, pFD, p2FD, '去年同期', 'days'))
+    + `</div>`
+    + `<div class="text-muted" style="font-size:10px;margin-top:6px">※売上（返却ベース）＝返却した月にまとめて計上（値引き後・freeeと同じ）。実態＝その月に車が出ていた日数×日額（値引き前の概算）。長期の貸出が多い月は実態が大きく、長期の車がまとめて返った月は返却ベースが大きく出ます。管理者アプリの「実態速報」と同じ数え方です（あちらは税抜）。</div>`;
 }
 // 月カードの ◁▷ (d=−1:前の月 / +1:次の月 / 0:今月に戻る)。今月より先へは進まない。
 function biSumShift(d){
@@ -7050,7 +7082,7 @@ function renderBiMonthYoY(){
   const thisYear = Number(today.slice(0,4)), thisMonth = Number(today.slice(5,7));
   const curFy = getNendo(new Date());
   const realCaseNos = _biRealCaseNos();
-  const metric = (window._biMonthMetric === 'sales') ? 'sales' : 'count';
+  const metric = ['sales','accrual'].includes(window._biMonthMetric) ? window._biMonthMetric : 'count';
   const dd = today.slice(8,10);  // 2026-08-04c: 今月行の前年比は同日(1日〜本日と同日)までで公平比較
   const cntMonth = (y,m,d) => biFilterCasesByReceived(`${y}-${pad2(m)}-01`, `${y}-${pad2(m)}-${d||'31'}`).length;
   const salesMonth = (y,m,d) => {
@@ -7067,8 +7099,9 @@ function renderBiMonthYoY(){
     });
     return s;
   };
-  const val = (y,m,d) => metric === 'sales' ? salesMonth(y,m,d) : cntMonth(y,m,d);
-  const disp = v => metric === 'sales' ? yen(v) : `${v}件`;
+  const accrMonth = (y,m,d) => biAccrualSales(`${y}-${pad2(m)}-01`, `${y}-${pad2(m)}-${d||'31'}`);
+  const val = (y,m,d) => metric === 'sales' ? salesMonth(y,m,d) : metric === 'accrual' ? accrMonth(y,m,d) : cntMonth(y,m,d);
+  const disp = v => metric === 'count' ? `${v}件` : yen(v);
   const isFuture = (y,m) => (y > thisYear) || (y === thisYear && m > thisMonth);
   const isCurrent = (y,m) => (y === thisYear && m === thisMonth);
   const pctTag = (cur, prev, future) => {
@@ -7123,10 +7156,11 @@ function renderBiMonthYoY(){
   </table></div>`;
   const toggle = `<div class="bi-chart-toggle" style="margin-bottom:8px">
     <button class="bi-toggle-btn ${metric==='count'?'active':''}" onclick="setBiMonthMetric('count')">📋 受付件数</button>
-    <button class="bi-toggle-btn ${metric==='sales'?'active':''}" onclick="setBiMonthMetric('sales')">💴 売上</button>
+    <button class="bi-toggle-btn ${metric==='sales'?'active':''}" onclick="setBiMonthMetric('sales')">💴 売上（返却ベース）</button>
+    <button class="bi-toggle-btn ${metric==='accrual'?'active':''}" onclick="setBiMonthMetric('accrual')">🚗 実態</button>
   </div>`;
   host.innerHTML = toggle + table
-    + `<div class="text-muted" style="font-size:10px;margin-top:6px">※年度=4月〜翌3月。前年比=${yA}年度 vs ${yB}年度の同月。${metric==='sales' ? '売上=利用終了日(キャンセル除く・一般は請求済以降・税込)' : '受付件数=受付日(キャンセル除く)'}。今月(${thisMonth}月)は本日までの実績で、前年比は去年の同日(1〜${Number(dd)}日)までと公平比較(列の${yB}/${yC}年度はフル月表示)／未到来の月の今年度は「—」。合計の前年比は同期間(4月〜今月は同日まで)で比較。</div>`;
+    + `<div class="text-muted" style="font-size:10px;margin-top:6px">※年度=4月〜翌3月。前年比=${yA}年度 vs ${yB}年度の同月。${metric==='sales' ? '売上=利用終了日(キャンセル除く・一般は請求済以降・税込)' : metric==='accrual' ? '実態=その月に車が出ていた日数×日額(値引き前・税込・貸出中は今日まで)' : '受付件数=受付日(キャンセル除く)'}。今月(${thisMonth}月)は本日までの実績で、前年比は去年の同日(1〜${Number(dd)}日)までと公平比較(列の${yB}/${yC}年度はフル月表示)／未到来の月の今年度は「—」。合計の前年比は同期間(4月〜今月は同日まで)で比較。</div>`;
 }
 function setBiMonthMetric(m){ window._biMonthMetric = m; if(typeof renderBiMonthYoY === 'function') renderBiMonthYoY(); }
 // 📊 年度別 受付件数 (2026-06-29d): 昨年・一昨年... と複数年で件数を比較。期間セレクタに依らず常に年度ベース。
