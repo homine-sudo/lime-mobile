@@ -3113,7 +3113,7 @@ const LS_KEY = 'loanerCarMgmt_v1';
 //   PC版はDropbox同期で配布されるが開いたままのブラウザは旧コードを保持するため、
 //   版数を見て古ければ Ctrl+F5 する運用。LIMEOne.html を編集したら必ず上げること
 //   (同日複数回は a→b→c。モバイル §4.7 と同じ運用)。
-const APP_VERSION = '2026-12-11b';
+const APP_VERSION = '2026-12-11c';
 // ===== 生涯ROI 用 埋め込みデータ (正本=index_admin_mobile.html・車両管理.html にも複製あり・年1回3ファイル同時更新) =====
 // ===== 生涯ROI 用 車両別 過去実績売上 / 累計整備費 / 売却車 (2026-06-10 訂正版) =====
 // 2024-2025の車両別売上 (損保代車管理簿4冊の請求額ベース・受付NoでシステムCaseと突合済・特定率ほぼ100%・売却/金城記録ありは合算しない)。2026-06-10 Excel再集計。年1回更新。keyは _vplate。
@@ -3355,6 +3355,8 @@ function findFactoryByTel(tel){
 }
 // 2026-12-11: 工場マスタは削除フラグ(isDeleted)方式。行ごと消すと、古い状態を持つ他端末の3-wayマージで
 //   「localにだけある」と判定されて復活するため (案件のソフト削除と同じ理由)。検索・照合・一覧はこの関数を通す。
+// 配車先が お客様の自宅・勤務先・現場など(工場ではない場所)なら工場マスタに自動登録しない (個人の住所を溜めない)
+function _facIsPersonalPlace(name){ return /^[（(【]?(自宅|ご自宅|勤務先|職場|現場|お客様)|お客様指定/.test(String(name||'').trim()); }
 function _activeFactories(){ return (DATA.factories||[]).filter(f => f && !f.isDeleted); }
 // 工場名の照合・検索用キー: 全角半角・大小文字・空白・法人格・板金/鈑金・長音/ハイフンの違いを吸収
 function _facKey(s){
@@ -12096,6 +12098,7 @@ function _resolveManualFactory(){
   if(cat === '一般') return; // 一般貸渡は工場経由なし
   const name = (($('f-dispatchToName')||{}).value||'').trim();
   if(!name) return; // 工場名未入力なら何もしない
+  if(_facIsPersonalPlace(name)) return; // 自宅・勤務先など
   const tel = (($('f-dispatchToTel')||{}).value||'').trim();
   const address = (($('f-dispatchToAddress')||{}).value||'').trim();
   if(!Array.isArray(DATA.factories)) DATA.factories = [];
@@ -17701,7 +17704,7 @@ function importFactoriesFromCases(){
     .sort((a,b) => String(b.receivedAt||'').localeCompare(String(a.receivedAt||'')))
     .forEach(c => {
       const name = c.dispatchToName.trim(), tel = (c.dispatchToTel||'').trim(), address = (c.dispatchToAddress||'').trim();
-      const k = _facKey(name); if(!k || seen.has(k)) return;
+      const k = _facKey(name); if(!k || seen.has(k) || _facIsPersonalPlace(name)) return;
       if((tel && findFactoryByTel(tel)) || _activeFactories().some(f => _facKey(f.name) === k)) return;
       seen.add(k);
       add.push({ id: uid('fac-'), name, tel, address, note:'' });

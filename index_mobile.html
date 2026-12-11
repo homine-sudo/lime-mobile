@@ -2167,7 +2167,7 @@ body.kb-open .m-confirm-card{display:none}
 // アプリバージョン (アップデートチェックで比較する)
 //   ★ index_mobile.html を更新するたびに、ここの日付サフィックスを上げてからGitHubにアップロードする
 //   形式: 'YYYY-MM-DD' (1日に複数回上げる場合は a/b/c サフィックス)
-const APP_VERSION = '2026-12-11b';
+const APP_VERSION = '2026-12-11c';
 // ★これより古い版は全画面で更新を促す (通常の更新はバナーのまま)。
 //   事故対策など「入れないと危ない」版を出した時だけ、この値を新版の日付に上げる。
 //   ★上げるのは慎重に: 現場が更新できないと業務が止まる。必ず脱出口(3回失敗で継続可)を残すこと。
@@ -7302,7 +7302,7 @@ async function _saveNewCaseBody(enterFlow){
     insurerId = found.id;
   }
   // 2026-12-11: 配車先(工場)が手入力でマスタに無ければ自動登録 (PC _resolveManualFactory と同じ: TEL一致→名前一致→新規)
-  if(dispatchTo && ((($('m-nc-category')?.value)||'').trim() || '損保') !== '一般'){
+  if(dispatchTo && !/^[（(【]?(自宅|ご自宅|勤務先|職場|現場|お客様)|お客様指定/.test(dispatchTo) && ((($('m-nc-category')?.value)||'').trim() || '損保') !== '一般'){
     const fTel = ($('m-nc-dispatchToTel')?.value || '').trim();
     const fAddr = ($('m-nc-dispatchToAddr')?.value || '').trim();
     if(!Array.isArray(DATA.factories)) DATA.factories = [];
