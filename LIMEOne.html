@@ -3113,7 +3113,7 @@ const LS_KEY = 'loanerCarMgmt_v1';
 //   PC版はDropbox同期で配布されるが開いたままのブラウザは旧コードを保持するため、
 //   版数を見て古ければ Ctrl+F5 する運用。LIMEOne.html を編集したら必ず上げること
 //   (同日複数回は a→b→c。モバイル §4.7 と同じ運用)。
-const APP_VERSION = '2026-12-11a';
+const APP_VERSION = '2026-12-11b';
 // ===== 生涯ROI 用 埋め込みデータ (正本=index_admin_mobile.html・車両管理.html にも複製あり・年1回3ファイル同時更新) =====
 // ===== 生涯ROI 用 車両別 過去実績売上 / 累計整備費 / 売却車 (2026-06-10 訂正版) =====
 // 2024-2025の車両別売上 (損保代車管理簿4冊の請求額ベース・受付NoでシステムCaseと突合済・特定率ほぼ100%・売却/金城記録ありは合算しない)。2026-06-10 Excel再集計。年1回更新。keyは _vplate。
@@ -3349,10 +3349,13 @@ function normalizeTel(t){ return String(t||'').replace(/[^0-9]/g,''); }
 function findFactoryByTel(tel){
   const n = normalizeTel(tel);
   if(n.length < 6) return null;
-  const facs = (DATA.factories||[]).filter(f => normalizeTel(f.tel).length >= 6);
+  const facs = _activeFactories().filter(f => normalizeTel(f.tel).length >= 6);
   return facs.find(f=> normalizeTel(f.tel) === n)
       || facs.find(f=> { const t = normalizeTel(f.tel); return t.endsWith(n) || n.endsWith(t); }) || null;
 }
+// 2026-12-11: 工場マスタは削除フラグ(isDeleted)方式。行ごと消すと、古い状態を持つ他端末の3-wayマージで
+//   「localにだけある」と判定されて復活するため (案件のソフト削除と同じ理由)。検索・照合・一覧はこの関数を通す。
+function _activeFactories(){ return (DATA.factories||[]).filter(f => f && !f.isDeleted); }
 // 工場名の照合・検索用キー: 全角半角・大小文字・空白・法人格・板金/鈑金・長音/ハイフンの違いを吸収
 function _facKey(s){
   return String(s||'').normalize('NFKC').toLowerCase()
@@ -11893,7 +11896,7 @@ function closeFactoryPicker(){ closeModal('fac-picker-modal'); }
 function renderFactoryPicker(){
   const q = ($('fp-search').value||'').trim().toLowerCase();
   const qNum = normalizeTel(q);
-  const all = (DATA.factories||[]).slice().sort((a,b)=> (a.name||'').localeCompare(b.name||'', 'ja'));
+  const all = _activeFactories().slice().sort((a,b)=> (a.name||'').localeCompare(b.name||'', 'ja'));
   $('fp-empty-note').style.display = all.length? 'none':'';
   let rows = all;
   if(q){
@@ -12098,8 +12101,8 @@ function _resolveManualFactory(){
   if(!Array.isArray(DATA.factories)) DATA.factories = [];
   // 既存検索: TEL一致 → 名前一致 (重複登録を防ぐ)
   let fac = tel ? findFactoryByTel(tel) : null;
-  if(!fac) fac = DATA.factories.find(f => (f.name||'').trim() === name)
-              || (_facKey(name) ? DATA.factories.find(f => _facKey(f.name) === _facKey(name)) : null);
+  if(!fac) fac = _activeFactories().find(f => (f.name||'').trim() === name)
+              || (_facKey(name) ? _activeFactories().find(f => _facKey(f.name) === _facKey(name)) : null);
   if(fac){
     // 既存マスタあり: TEL/住所の空欄だけ案件入力で補完 (名前は上書きしない)
     let updated = false;
@@ -17543,7 +17546,7 @@ function showMasterTab(tab){
 function updateMasterCounts(){
   const set = (id, n) => { const el = document.getElementById(id); if(el) el.textContent = n; };
   set('mst-cnt-insurer', (DATA.insurers||[]).length);
-  set('mst-cnt-factory', (DATA.factories||[]).length);
+  set('mst-cnt-factory', _activeFactories().length);
   set('mst-cnt-class', (DATA.vehicleClasses||[]).length);
   set('mst-cnt-staff', (DATA.staff||[]).length);
   set('mst-cnt-check', (DATA.checkPresets||[]).length);
@@ -17595,14 +17598,14 @@ function _renderMastersInner(){
   if(facBody){
     const fq = ($('mst-fac-search')?.value||'').trim().toLowerCase();
     const fqNum = normalizeTel(fq);
-    let facs = (DATA.factories||[]).slice().sort((a,b)=> (a.name||'').localeCompare(b.name||'', 'ja'));
+    let facs = _activeFactories().slice().sort((a,b)=> (a.name||'').localeCompare(b.name||'', 'ja'));
     if(fq){
       facs = facs.filter(f=>{
         const blob = `${f.name||''} ${f.tel||''} ${f.address||''}`.toLowerCase();
         return blob.includes(fq) || _facMatches(f, fq) || (fqNum && normalizeTel(f.tel).includes(fqNum));
       });
     }
-    if($('mst-fac-count')) $('mst-fac-count').textContent = `${facs.length} / ${(DATA.factories||[]).length} 件`;
+    if($('mst-fac-count')) $('mst-fac-count').textContent = `${facs.length} / ${_activeFactories().length} 件`;
     // 大量登録対応: 検索なしの場合は100件だけ表示、以降は検索で絞り込み
     const limit = fq? facs.length : Math.min(facs.length, 100);
     const shown = facs.slice(0, limit);
@@ -17671,7 +17674,8 @@ function deleteMasterItem(type, idx){
     : '';
   const name = item.name || item.code || '(無名)';
   if(!confirm(m.label+'「'+name+'」を削除します。'+refMsg+'\n\n本当に削除しますか?')) return;
-  arr.splice(idx, 1);
+  if(type === 'factory'){ item.isDeleted = true; item.updatedAt = Date.now(); }  // 工場は削除フラグ (他端末で復活させない・_activeFactories 参照)
+  else arr.splice(idx, 1);
   save();
   renderMasters();
 }
@@ -17698,7 +17702,7 @@ function importFactoriesFromCases(){
     .forEach(c => {
       const name = c.dispatchToName.trim(), tel = (c.dispatchToTel||'').trim(), address = (c.dispatchToAddress||'').trim();
       const k = _facKey(name); if(!k || seen.has(k)) return;
-      if((tel && findFactoryByTel(tel)) || DATA.factories.some(f => _facKey(f.name) === k)) return;
+      if((tel && findFactoryByTel(tel)) || _activeFactories().some(f => _facKey(f.name) === k)) return;
       seen.add(k);
       add.push({ id: uid('fac-'), name, tel, address, note:'' });
     });

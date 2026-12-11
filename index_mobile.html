@@ -2167,7 +2167,7 @@ body.kb-open .m-confirm-card{display:none}
 // アプリバージョン (アップデートチェックで比較する)
 //   ★ index_mobile.html を更新するたびに、ここの日付サフィックスを上げてからGitHubにアップロードする
 //   形式: 'YYYY-MM-DD' (1日に複数回上げる場合は a/b/c サフィックス)
-const APP_VERSION = '2026-12-11a';
+const APP_VERSION = '2026-12-11b';
 // ★これより古い版は全画面で更新を促す (通常の更新はバナーのまま)。
 //   事故対策など「入れないと危ない」版を出した時だけ、この値を新版の日付に上げる。
 //   ★上げるのは慎重に: 現場が更新できないと業務が止まる。必ず脱出口(3回失敗で継続可)を残すこと。
@@ -6772,6 +6772,8 @@ function pickMncInsurer(id){
 }
 // 2026-12-11: 工場名の照合・検索キー (PC LIMEOne の _facKey/_facMatches/findFactoryByTel と同じ規則)
 //   全角半角・大小文字・空白・法人格・板金/鈑金・長音/ハイフンの違いを吸収。TEL6桁未満の工場はTEL照合しない。
+// 削除フラグ(isDeleted)の工場は検索・照合に出さない (PC _activeFactories と同じ)
+function _mActiveFactories(){ return (DATA?.factories||[]).filter(f => f && !f.isDeleted); }
 function _mFacTel(t){ return String(t||'').normalize('NFKC').replace(/[^0-9]/g,''); }
 function _mFacKey(s){
   return String(s||'').normalize('NFKC').toLowerCase()
@@ -6789,7 +6791,7 @@ function _mFacMatches(f, q){
 function _mFindFactoryByTel(tel){
   const n = _mFacTel(tel);
   if(n.length < 6) return null;
-  const facs = (DATA?.factories||[]).filter(f => _mFacTel(f.tel).length >= 6);
+  const facs = _mActiveFactories().filter(f => _mFacTel(f.tel).length >= 6);
   return facs.find(f => _mFacTel(f.tel) === n)
       || facs.find(f => { const t = _mFacTel(f.tel); return t.endsWith(n) || n.endsWith(t); }) || null;
 }
@@ -6804,7 +6806,7 @@ function openMncFactoryPicker(target){
 }
 function renderMncFactoryPicker(){
   const q = ($('m-fp-search').value || '').trim().toLowerCase();
-  let rows = (DATA?.factories || []).slice()
+  let rows = _mActiveFactories().slice()
     .sort((a,b)=> (a.name||'').localeCompare(b.name||'','ja'));
   if(q){
     rows = rows.filter(f => _mFacMatches(f, q) || `${f.name||''} ${f.tel||''} ${f.address||''}`.toLowerCase().includes(q));
@@ -7305,8 +7307,8 @@ async function _saveNewCaseBody(enterFlow){
     const fAddr = ($('m-nc-dispatchToAddr')?.value || '').trim();
     if(!Array.isArray(DATA.factories)) DATA.factories = [];
     let fac = (fTel ? _mFindFactoryByTel(fTel) : null)
-           || DATA.factories.find(f => (f.name||'').trim() === dispatchTo)
-           || (_mFacKey(dispatchTo) ? DATA.factories.find(f => _mFacKey(f.name) === _mFacKey(dispatchTo)) : null);
+           || _mActiveFactories().find(f => (f.name||'').trim() === dispatchTo)
+           || (_mFacKey(dispatchTo) ? _mActiveFactories().find(f => _mFacKey(f.name) === _mFacKey(dispatchTo)) : null);
     if(fac){
       if(fTel && !(fac.tel||'').trim()) fac.tel = fTel;
       if(fAddr && !(fac.address||'').trim()) fac.address = fAddr;
