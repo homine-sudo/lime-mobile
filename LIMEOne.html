@@ -2122,6 +2122,7 @@ tr.veh-maint-row td:first-child{box-shadow:inset 4px 0 0 var(--orange)}
             <span class="text-muted text-sm">案件編集のTELに番号を入力すると自動入力されます</span>
             <div style="flex:1"></div>
             <button class="btn btn-outline btn-sm" onclick="saveMastersExplicit()" title="入力内容を即保存します">💾 保存</button>
+            <button class="btn btn-outline btn-sm" onclick="importFactoriesFromCases()" title="案件の配車先に入力されたのに工場マスタに無いものを、TEL・住所ごと登録します">🔄 案件から未登録の工場を取り込む</button>
             <button class="btn btn-primary btn-sm" onclick="addFactory()">＋ 工場を追加</button>
           </div>
           <div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -3112,7 +3113,7 @@ const LS_KEY = 'loanerCarMgmt_v1';
 //   PC版はDropbox同期で配布されるが開いたままのブラウザは旧コードを保持するため、
 //   版数を見て古ければ Ctrl+F5 する運用。LIMEOne.html を編集したら必ず上げること
 //   (同日複数回は a→b→c。モバイル §4.7 と同じ運用)。
-const APP_VERSION = '2026-12-08a';
+const APP_VERSION = '2026-12-11a';
 // ===== 生涯ROI 用 埋め込みデータ (正本=index_admin_mobile.html・車両管理.html にも複製あり・年1回3ファイル同時更新) =====
 // ===== 生涯ROI 用 車両別 過去実績売上 / 累計整備費 / 売却車 (2026-06-10 訂正版) =====
 // 2024-2025の車両別売上 (損保代車管理簿4冊の請求額ベース・受付NoでシステムCaseと突合済・特定率ほぼ100%・売却/金城記録ありは合算しない)。2026-06-10 Excel再集計。年1回更新。keyは _vplate。
@@ -3342,11 +3343,30 @@ const defaultData = () => ({
 });
 // 工場マスタ: TEL正規化 (ハイフン・全角・空白を除去)
 function normalizeTel(t){ return String(t||'').replace(/[^0-9]/g,''); }
+// 2026-12-11: TELが6桁未満(空・「件数」等の文字)の工場は照合対象外。
+//   旧実装は n.endsWith('') が常に true になり、TEL空の工場1件に全番号が一致して
+//   手入力の新しい工場がマスタに登録されなかった。
 function findFactoryByTel(tel){
   const n = normalizeTel(tel);
   if(n.length < 6) return null;
-  return (DATA.factories||[]).find(f=> normalizeTel(f.tel) === n)
-      || (DATA.factories||[]).find(f=> normalizeTel(f.tel).endsWith(n) || n.endsWith(normalizeTel(f.tel))) || null;
+  const facs = (DATA.factories||[]).filter(f => normalizeTel(f.tel).length >= 6);
+  return facs.find(f=> normalizeTel(f.tel) === n)
+      || facs.find(f=> { const t = normalizeTel(f.tel); return t.endsWith(n) || n.endsWith(t); }) || null;
+}
+// 工場名の照合・検索用キー: 全角半角・大小文字・空白・法人格・板金/鈑金・長音/ハイフンの違いを吸収
+function _facKey(s){
+  return String(s||'').normalize('NFKC').toLowerCase()
+    .replace(/株式会社|有限会社|合資会社|合名会社|\((株|有|資|名)\)/g,'')
+    .replace(/板金/g,'鈑金').replace(/[-‐‑–—−ｰ]/g,'ー')
+    .replace(/[\s・,，.。、()（）「」]/g,'');
+}
+// 検索語(空白区切り)の全語が 工場名+住所 に含まれるか、数字がTELに含まれるか
+function _facMatches(f, q){
+  const toks = String(q||'').trim().split(/[\s　]+/).filter(Boolean);
+  if(!toks.length) return true;
+  const blob = _facKey(`${f.name||''}${f.address||''}${f.note||''}`);
+  const tel = normalizeTel(f.tel);
+  return toks.every(t => { if(/^[0-9０-９()（）\-－ー‐\s]+$/.test(t)){ const d = normalizeTel(t.normalize('NFKC')); return d.length >= 3 && tel.includes(d); } const k = _facKey(t); return !!k && blob.includes(k); });
 }
 
 // 料金表（ライムレンタカー損保代車料金表 令和7年4月版 / 日額=税込、月額=税抜）
@@ -11877,19 +11897,14 @@ function renderFactoryPicker(){
   $('fp-empty-note').style.display = all.length? 'none':'';
   let rows = all;
   if(q){
-    rows = all.filter(f=>{
-      const blob = `${f.name||''} ${f.tel||''} ${f.address||''}`.toLowerCase();
-      if(blob.includes(q)) return true;
-      if(qNum && normalizeTel(f.tel).includes(qNum)) return true;
-      return false;
-    });
+    rows = all.filter(f=> _facMatches(f, q) || (qNum.length >= 3 && normalizeTel(f.tel).includes(qNum)));
   }
   $('fp-count').textContent = `${rows.length} / ${all.length} 件`;
   $('fp-tbody').innerHTML = rows.map(f=>`<tr onclick="pickFactory('${escJs(f.id)}')" style="cursor:pointer" title="クリックで選択">
     <td class="left"><b>${esc(f.name||'')}</b></td>
     <td class="text-sm">${esc(f.tel||'')}</td>
     <td class="left text-sm">${esc(f.address||'')}</td>
-  </tr>`).join('') || '<tr><td colspan="3" class="empty-state">該当する工場がありません</td></tr>';
+  </tr>`).join('') || `<tr><td colspan="3" class="empty-state">該当する工場がありません<br><button class="btn btn-primary btn-sm" style="margin-top:6px" onclick="addFactoryFromPicker()">＋ 「${esc(($('fp-search').value||'').trim())}」を工場マスタに登録して選択</button><div class="text-muted text-sm" style="margin-top:4px">または閉じて配車先欄に直接入力 → 保存すると自動でマスタに登録されます</div></td></tr>`;
 }
 function pickFactory(id){
   const f = (DATA.factories||[]).find(x=>x.id===id); if(!f) return;
@@ -12083,7 +12098,8 @@ function _resolveManualFactory(){
   if(!Array.isArray(DATA.factories)) DATA.factories = [];
   // 既存検索: TEL一致 → 名前一致 (重複登録を防ぐ)
   let fac = tel ? findFactoryByTel(tel) : null;
-  if(!fac) fac = DATA.factories.find(f => (f.name||'').trim() === name);
+  if(!fac) fac = DATA.factories.find(f => (f.name||'').trim() === name)
+              || (_facKey(name) ? DATA.factories.find(f => _facKey(f.name) === _facKey(name)) : null);
   if(fac){
     // 既存マスタあり: TEL/住所の空欄だけ案件入力で補完 (名前は上書きしない)
     let updated = false;
@@ -17583,7 +17599,7 @@ function _renderMastersInner(){
     if(fq){
       facs = facs.filter(f=>{
         const blob = `${f.name||''} ${f.tel||''} ${f.address||''}`.toLowerCase();
-        return blob.includes(fq) || (fqNum && normalizeTel(f.tel).includes(fqNum));
+        return blob.includes(fq) || _facMatches(f, fq) || (fqNum && normalizeTel(f.tel).includes(fqNum));
       });
     }
     if($('mst-fac-count')) $('mst-fac-count').textContent = `${facs.length} / ${(DATA.factories||[]).length} 件`;
@@ -17672,9 +17688,32 @@ function addInsurerFromPicker(){
   toast('✓ 保険会社「'+name+'」を追加しました');
   if(typeof pickInsurer === 'function') pickInsurer(ins.id);
 }
+// 2026-12-11: 案件の配車先(手入力)のうち工場マスタに無いものを一括登録 (TEL照合不具合で漏れていた分の回収用・何度押しても二重登録しない)
+function importFactoriesFromCases(){
+  if(!Array.isArray(DATA.factories)) DATA.factories = [];
+  const add = [];
+  const seen = new Set();
+  (DATA.cases||[]).filter(c => c && !c.isDeleted && c.status !== 'キャンセル' && c.category !== '一般' && (c.dispatchToName||'').trim())
+    .sort((a,b) => String(b.receivedAt||'').localeCompare(String(a.receivedAt||'')))
+    .forEach(c => {
+      const name = c.dispatchToName.trim(), tel = (c.dispatchToTel||'').trim(), address = (c.dispatchToAddress||'').trim();
+      const k = _facKey(name); if(!k || seen.has(k)) return;
+      if((tel && findFactoryByTel(tel)) || DATA.factories.some(f => _facKey(f.name) === k)) return;
+      seen.add(k);
+      add.push({ id: uid('fac-'), name, tel, address, note:'' });
+    });
+  if(!add.length){ toast('案件の配車先はすべて工場マスタに登録済みです'); return; }
+  const list = add.slice(0,40).map(f => '・' + f.name + (f.tel ? '  ' + f.tel : '')).join('\n') + (add.length > 40 ? `\n…ほか${add.length-40}件` : '');
+  if(!confirm(`工場マスタに無い配車先が ${add.length} 件あります。登録しますか?\n(自宅・ホテルなど工場以外も含まれます。不要なものは後でマスタから削除できます)\n\n${list}`)) return;
+  add.forEach(f => DATA.factories.push(f));
+  save();
+  if(typeof renderMasters === 'function') renderMasters();
+  toast(`🏭 工場マスタに ${add.length} 件登録しました`);
+}
 // ピッカー画面から工場を即追加して自動選択する
 function addFactoryFromPicker(){
-  const name = (prompt('工場名（配車先）を入力してください','')||'').trim();
+  const seed = (($('fp-search')||{}).value||'').trim();
+  const name = (prompt('工場名（配車先）を入力してください', /[0-9]{6,}/.test(seed.replace(/[^0-9]/g,'')) ? '' : seed)||'').trim();
   if(!name) return;
   const tel = (prompt('TEL (任意・空欄でも可)','')||'').trim();
   const fac = { id: uid('fac-'), name, tel, address:'', note:'' };
